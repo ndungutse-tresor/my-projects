@@ -1,7 +1,8 @@
 // filepath: screens/RegisterScreen.js
 import React, { useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, ScrollView } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
 import { registerUser } from '../utils/Storage';
+import { notify } from '../utils/ui';
 
 // Defined at module scope so it is a stable component type — defining it inside
 // RegisterScreen would remount each input on every keystroke and drop focus.
@@ -37,15 +38,15 @@ export default function RegisterScreen({ navigation }) {
   const handleRegister = async () => {
     if (!formData.email || !formData.password || !formData.studentId ||
         !formData.firstName || !formData.lastName) {
-      Alert.alert('Error', 'Please fill in all required fields');
+      notify('Error', 'Please fill in all required fields');
       return;
     }
     if (formData.password !== formData.confirmPassword) {
-      Alert.alert('Error', 'Passwords do not match');
+      notify('Error', 'Passwords do not match');
       return;
     }
-    if (formData.password.length < 6) {
-      Alert.alert('Error', 'Password must be at least 6 characters');
+    if (formData.password.length < 8) {
+      notify('Weak password', 'Use at least 8 characters, including an uppercase letter, a lowercase letter, and a number.');
       return;
     }
 
@@ -65,14 +66,13 @@ export default function RegisterScreen({ navigation }) {
       });
 
       if (result.success) {
-        Alert.alert('Success', 'Account created! Please complete your profile.', [
-          { text: 'OK', onPress: () => navigation.replace('Profile', { user: result.user }) },
-        ]);
+        // Navigate directly (web-safe); don't trap it behind an Alert OK button.
+        navigation.replace('Profile', { user: result.user });
       } else {
-        Alert.alert('Error', result.message);
+        notify('Could not register', result.message);
       }
     } catch (error) {
-      Alert.alert('Error', 'Something went wrong');
+      notify('Error', 'Something went wrong');
     }
     setLoading(false);
   };
@@ -92,7 +92,7 @@ export default function RegisterScreen({ navigation }) {
         <Text style={styles.sectionTitle}>Account details</Text>
         <Field label="Email" required placeholder="you@example.com" keyboardType="email-address" autoCapitalize="none"
           value={formData.email} onChangeText={(v) => updateField('email', v)} />
-        <Field label="Password" required placeholder="At least 6 characters" secureTextEntry
+        <Field label="Password" required placeholder="Min 8: upper, lower & number" secureTextEntry
           value={formData.password} onChangeText={(v) => updateField('password', v)} />
         <Field label="Confirm password" required placeholder="Re-enter password" secureTextEntry
           value={formData.confirmPassword} onChangeText={(v) => updateField('confirmPassword', v)} />

@@ -104,7 +104,7 @@ export default function LoginScreen({ navigation }) {
 
   const handleSignup = async () => {
     if (!name.trim() || !email || !password) { notify('Missing details', 'Enter your name, email and password.'); return; }
-    if (password.length < 6) { notify('Weak password', 'Use at least 6 characters.'); return; }
+    if (password.length < 8) { notify('Weak password', 'Use at least 8 characters, including an uppercase letter, a lowercase letter, and a number.'); return; }
     const [firstName, ...rest] = name.trim().split(' ');
     setLoading(true);
     try {
