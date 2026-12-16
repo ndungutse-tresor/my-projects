@@ -1,8 +1,9 @@
 // filepath: screens/ProfileScreen.js
 import React, { useState, useEffect } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, Image, ScrollView } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, Image, ScrollView, Platform } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { updateUser } from '../utils/Storage';
+import { notify } from '../utils/ui';
 import BackButton from '../components/BackButton';
 
 export default function ProfileScreen({ navigation, route }) {
@@ -22,46 +23,59 @@ export default function ProfileScreen({ navigation, route }) {
     setFormData(prev => ({ ...prev, [field]: value }));
   };
 
+  // Turn a picked asset into a value we can persist + show. On web the raw uri
+  // is a temporary blob: URL that won't survive a reload, so we store a base64
+  // data URI (works the same on native) and it actually saves to the profile.
+  const assetToValue = (asset) => {
+    if (asset.base64) return `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`;
+    return asset.uri;
+  };
+
   const pickImage = async () => {
-    const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    
-    if (!permissionResult.granted) {
-      Alert.alert('Permission Required', 'Please allow access to your photo library.');
-      return;
+    // Web doesn't need (or support) the media-library permission prompt.
+    if (Platform.OS !== 'web') {
+      const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permissionResult.granted) {
+        notify('Permission Required', 'Please allow access to your photo library.');
+        return;
+      }
     }
-
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
+      mediaTypes: ['images'],
+      allowsEditing: Platform.OS !== 'web', // cropping UI isn't supported on web
       aspect: [4, 3],
-      quality: 0.8,
+      quality: 0.5,
+      base64: true,
     });
-
-    if (!result.canceled) {
-      setStudentCardImage(result.assets[0].uri);
+    if (!result.canceled && result.assets?.length) {
+      setStudentCardImage(assetToValue(result.assets[0]));
     }
   };
 
   const takePhoto = async () => {
     const permissionResult = await ImagePicker.requestCameraPermissionsAsync();
-    
     if (!permissionResult.granted) {
-      Alert.alert('Permission Required', 'Please allow access to your camera.');
+      notify('Permission Required', 'Please allow access to your camera.');
       return;
     }
-
     const result = await ImagePicker.launchCameraAsync({
       allowsEditing: true,
       aspect: [4, 3],
-      quality: 0.8,
+      quality: 0.5,
+      base64: true,
     });
-
-    if (!result.canceled) {
-      setStudentCardImage(result.assets[0].uri);
+    if (!result.canceled && result.assets?.length) {
+      setStudentCardImage(assetToValue(result.assets[0]));
     }
   };
 
   const showImageOptions = () => {
+    // On web there's no camera/gallery chooser and Alert buttons don't fire —
+    // just open the file picker directly.
+    if (Platform.OS === 'web') {
+      pickImage();
+      return;
+    }
     Alert.alert(
       'Upload Student Card',
       'Choose an option',
@@ -75,29 +89,33 @@ export default function ProfileScreen({ navigation, route }) {
 
   const handleSave = async () => {
     if (!formData.firstName || !formData.lastName || !formData.studentId) {
-      Alert.alert('Error', 'Please fill in all required fields');
+      notify('Missing details', 'Please fill in first name, last name and student ID.');
+      return;
+    }
+    // The student ID card photo is the identity anchor — it's what the face is
+    // verified against at signing, so it must be uploaded.
+    if (!studentCardImage) {
+      notify('Student ID required', 'Please upload a clear photo of your student ID card. It is used to verify your identity when you sign.');
       return;
     }
 
     setLoading(true);
-    
     try {
       const result = await updateUser(user.id, {
         ...formData,
         studentCardImage: studentCardImage,
       });
-      
+
       if (result.success) {
-        Alert.alert('Success', 'Profile saved!', [
-          { text: 'OK', onPress: () => navigation.replace('BiometricEnrollment', { user: result.user }) }
-        ]);
+        // Navigate directly — don't trap navigation behind an Alert OK button
+        // (that callback never fires on web, so the page would appear stuck).
+        navigation.replace('BiometricEnrollment', { user: result.user });
       } else {
-        Alert.alert('Error', result.message);
+        notify('Could not save', result.message || 'Please try again.');
       }
     } catch (error) {
-      Alert.alert('Error', 'Something went wrong');
+      notify('Error', 'Something went wrong while saving.');
     }
-    
     setLoading(false);
   };
 

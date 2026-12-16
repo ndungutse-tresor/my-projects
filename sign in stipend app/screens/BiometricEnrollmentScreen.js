@@ -1,24 +1,28 @@
 // filepath: screens/BiometricEnrollmentScreen.js
 import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Alert, Image } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Alert, Image, Platform } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { updateUser } from '../utils/Storage';
+import { notify, confirmAsync } from '../utils/ui';
 import BackButton from '../components/BackButton';
 
 export default function BiometricEnrollmentScreen({ navigation, route }) {
   const [user, setUser] = useState(route.params?.user || null);
   const [enrolled, setEnrolled] = useState(false);
   const [loading, setLoading] = useState(false);
+  const isWeb = Platform.OS === 'web';
 
   useEffect(() => {
     checkBiometricStatus();
   }, []);
 
   const checkBiometricStatus = async () => {
-    const hasHardware = await LocalAuthentication.hasHardwareAsync();
+    if (isWeb) return; // no biometric hardware on PC/web
     const isEnrolled = await LocalAuthentication.isEnrolledAsync();
     setEnrolled(isEnrolled);
   };
+
+  const goHome = (u) => navigation.replace('Home', { user: u || user });
 
   const enrollBiometric = async () => {
     setLoading(true);
@@ -35,13 +39,7 @@ export default function BiometricEnrollmentScreen({ navigation, route }) {
       // Check if biometrics are enrolled on device
       const isEnrolled = await LocalAuthentication.isEnrolledAsync();
       if (!isEnrolled) {
-        Alert.alert(
-          'Setup Required',
-          'Please enroll your fingerprint/face in your device settings first.',
-          [
-            { text: 'OK', onPress: () => {} }
-          ]
-        );
+        notify('Setup Required', 'Please enroll your fingerprint/face in your device settings first.');
         setLoading(false);
         return;
       }
@@ -54,42 +52,32 @@ export default function BiometricEnrollmentScreen({ navigation, route }) {
       });
 
       if (result.success) {
-        // Save biometric enrollment status
         const updateResult = await updateUser(user.id, {
           isBiometricEnrolled: true,
           biometricEnrolledAt: new Date().toISOString(),
         });
-
         if (updateResult.success) {
-          Alert.alert(
-            'Success! 🎉',
-            'Your biometric has been enrolled. You can now sign for your stipend.',
-            [
-              { text: 'OK', onPress: () => navigation.replace('Home', { user: updateResult.user }) }
-            ]
-          );
+          goHome(updateResult.user); // navigate directly (web-safe)
         } else {
-          Alert.alert('Error', 'Failed to save biometric enrollment.');
+          notify('Error', 'Failed to save biometric enrollment.');
         }
       } else {
-        Alert.alert('Enrollment Failed', 'Could not verify your biometric. Please try again.');
+        notify('Enrollment Failed', 'Could not verify your biometric. Please try again.');
       }
     } catch (error) {
-      Alert.alert('Error', 'Something went wrong during enrollment.');
+      notify('Error', 'Something went wrong during enrollment.');
     }
-    
+
     setLoading(false);
   };
 
-  const skipEnrollment = () => {
-    Alert.alert(
-      'Skip Biometric?',
-      'You can still sign for stipend, but without biometric verification. Are you sure?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Skip', onPress: () => navigation.replace('Home', { user }) }
-      ]
+  const skipEnrollment = async () => {
+    const ok = await confirmAsync(
+      'Skip biometric?',
+      'You can still sign for stipend, but without biometric verification.',
+      'Skip'
     );
+    if (ok) goHome();
   };
 
   return (
@@ -112,7 +100,14 @@ export default function BiometricEnrollmentScreen({ navigation, route }) {
         <Text style={styles.infoText}>• Prevents others from signing for you</Text>
       </View>
 
-      {enrolled ? (
+      {isWeb ? (
+        <View style={styles.statusBox}>
+          <Text style={styles.statusIcon}>💻</Text>
+          <Text style={styles.statusText}>
+            Fingerprint/Face ID is only available in the mobile app. You can continue and set it up later on your phone.
+          </Text>
+        </View>
+      ) : enrolled ? (
         <View style={styles.statusBox}>
           <Text style={styles.statusIcon}>✅</Text>
           <Text style={styles.statusText}>Biometric available on this device</Text>
@@ -126,22 +121,25 @@ export default function BiometricEnrollmentScreen({ navigation, route }) {
         </View>
       )}
 
-      <TouchableOpacity 
-        style={[styles.button, !enrolled && styles.buttonDisabled]} 
-        onPress={enrollBiometric}
-        disabled={loading || !enrolled}
-      >
-        <Text style={styles.buttonText}>
-          {loading ? 'Enrolling...' : 'Enroll My Biometric'}
-        </Text>
-      </TouchableOpacity>
+      {isWeb ? (
+        <TouchableOpacity style={styles.button} onPress={() => goHome()}>
+          <Text style={styles.buttonText}>Continue</Text>
+        </TouchableOpacity>
+      ) : (
+        <>
+          <TouchableOpacity
+            style={[styles.button, !enrolled && styles.buttonDisabled]}
+            onPress={enrollBiometric}
+            disabled={loading || !enrolled}
+          >
+            <Text style={styles.buttonText}>{loading ? 'Enrolling...' : 'Enroll My Biometric'}</Text>
+          </TouchableOpacity>
 
-      <TouchableOpacity 
-        style={styles.skipButton}
-        onPress={skipEnrollment}
-      >
-        <Text style={styles.skipText}>Skip for now</Text>
-      </TouchableOpacity>
+          <TouchableOpacity style={styles.skipButton} onPress={skipEnrollment}>
+            <Text style={styles.skipText}>Skip for now</Text>
+          </TouchableOpacity>
+        </>
+      )}
     </View>
   );
 }

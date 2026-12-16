@@ -7,6 +7,7 @@
 //
 // The exported function names/shapes are unchanged, so the screens that import
 // them keep working without modification.
+import { Platform } from 'react-native';
 import { supabase } from './supabase';
 
 // ---- mapping between DB (snake_case) and app (camelCase) --------------------
@@ -158,6 +159,30 @@ export const registerUser = async (userData) => {
   return { success: true, user };
 };
 
+// Sign in with Google (Gmail). On web this redirects the current tab to Google
+// and back to the app origin; Supabase then restores the session on return.
+// On native a system browser opens for the OAuth flow (requires the app scheme
+// configured in app.json).
+export const signInWithGoogle = async () => {
+  const redirectTo =
+    Platform.OS === 'web' && typeof window !== 'undefined'
+      ? window.location.origin
+      : 'hafiyawe://auth-callback';
+
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo,
+      // On web the browser handles the redirect; don't let the SDK swallow it.
+      skipBrowserRedirect: Platform.OS !== 'web',
+    },
+  });
+  if (error) return { success: false, message: error.message };
+  // On web the page is already navigating to Google. On native, data.url is the
+  // URL the caller should open in a browser to continue the flow.
+  return { success: true, url: data?.url ?? null };
+};
+
 // Log in an existing user.
 export const loginUser = async (email, password) => {
   const { data, error } = await supabase.auth.signInWithPassword({
@@ -189,7 +214,12 @@ export const getCurrentUser = async () => {
 
 // Log out.
 export const logoutUser = async () => {
-  await supabase.auth.signOut();
+  // Never let a network hiccup block logout — clear the local session regardless.
+  try {
+    await supabase.auth.signOut({ scope: 'local' });
+  } catch (e) {
+    // ignore; the local session is cleared and the UI will return to Login
+  }
 };
 
 // ---- profile ---------------------------------------------------------------
@@ -209,14 +239,63 @@ export const updateUser = async (userId, updates) => {
   return { success: true, user: toAppUser(data) };
 };
 
-// Mark a student as having signed for the current stipend period.
-export const markStudentSigned = async (studentId) => {
-  const { error } = await supabase
-    .from('profiles')
-    .update({ has_signed: true, signed_at: new Date().toISOString() })
-    .eq('id', studentId);
-  if (error) return { success: false };
-  return { success: true };
+// Sign for the current stipend period by GPS (phone path). The server recomputes
+// the geofence, rejects mocked/inaccurate GPS, and sets has_signed itself — the
+// client can't set has_signed directly (column grant denies it).
+export const signForStipend = async ({ lat, lng, accuracy, mocked } = {}) => {
+  const { data, error } = await supabase.rpc('sign_for_stipend', {
+    p_method: 'gps',
+    p_lat: lat ?? null,
+    p_lng: lng ?? null,
+    p_accuracy: accuracy ?? null,
+    p_mocked: mocked ?? false,
+    p_code: null,
+  });
+  if (error) return { success: false, message: error.message };
+  return data; // { success, message?, distance?, method?, signed_at? }
+};
+
+// Student (PC / no-phone): generate a short personal check-in code to show the
+// on-campus admin at the signing desk.
+export const issueMyCheckinCode = async (ttlMinutes = 5) => {
+  const { data, error } = await supabase.rpc('issue_my_checkin_code', { p_ttl_minutes: ttlMinutes });
+  if (error) return { success: false, message: error.message };
+  const row = Array.isArray(data) ? data[0] : data;
+  return { success: true, code: row?.code, expiresAt: row?.expires_at };
+};
+
+// Admin: look a student up by the code they are showing (to match their face to
+// the student-card photo before signing). Returns name + card image.
+export const adminLookupCheckin = async (code) => {
+  const { data, error } = await supabase.rpc('admin_lookup_checkin', { p_code: code });
+  if (error) return { success: false, message: error.message };
+  return data; // { success, first_name, last_name, student_id, student_card_image, campus_name, already_signed }
+};
+
+// Admin: confirm the looked-up student and sign them (presence proven by the
+// admin being physically on campus).
+export const adminConfirmCheckin = async (code) => {
+  const { data, error } = await supabase.rpc('admin_confirm_checkin', { p_code: code });
+  if (error) return { success: false, message: error.message };
+  return data; // { success, message? }
+};
+
+// Automated face verification via the verify-face Edge Function (AWS Rekognition).
+//   mode 'enroll' : match a live selfie to the uploaded student-ID photo and,
+//                   on success, store it as the reference face.
+//   mode 'sign'   : match a fresh selfie to the enrolled reference face.
+// Returns { passed, similarity } when deployed, or { skipped:true } if the
+// function isn't deployed yet (so callers fall back to admin face review).
+export const verifyFace = async ({ selfieBase64, mode }) => {
+  try {
+    const { data, error } = await supabase.functions.invoke('verify-face', {
+      body: { selfieBase64, mode },
+    });
+    if (error) return { skipped: true, message: error.message };
+    return data; // { passed, similarity }
+  } catch (e) {
+    return { skipped: true, message: String(e?.message ?? e) };
+  }
 };
 
 // ---- admin queries ---------------------------------------------------------

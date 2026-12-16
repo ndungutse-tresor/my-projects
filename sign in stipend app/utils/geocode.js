@@ -4,6 +4,14 @@
 
 const BASE = 'https://nominatim.openstreetmap.org';
 
+// Nominatim's usage policy requires a identifying User-Agent/Referer. Browsers
+// set these automatically, but the native (fetch) runtime does not, so we send
+// one explicitly to keep geocoding from being rejected on devices.
+const NOMINATIM_HEADERS = {
+  Accept: 'application/json',
+  'User-Agent': 'HafiYaweApp/1.0 (student stipend signing)',
+};
+
 // Look up coordinates for a place name / address.
 export async function geocodePlace(query) {
   const q = (query || '').trim();
@@ -11,7 +19,7 @@ export async function geocodePlace(query) {
   try {
     const res = await fetch(
       `${BASE}/search?format=json&limit=1&q=${encodeURIComponent(q)}`,
-      { headers: { Accept: 'application/json' } }
+      { headers: NOMINATIM_HEADERS }
     );
     if (!res.ok) return null;
     const arr = await res.json();
@@ -31,7 +39,7 @@ export async function reverseGeocode(latitude, longitude) {
   try {
     const res = await fetch(
       `${BASE}/reverse?format=json&lat=${latitude}&lon=${longitude}`,
-      { headers: { Accept: 'application/json' } }
+      { headers: NOMINATIM_HEADERS }
     );
     if (!res.ok) return null;
     const data = await res.json();

@@ -1,16 +1,18 @@
 // filepath: screens/AdminScreen.js
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, TouchableOpacity, StyleSheet, Alert, FlatList, TextInput, Linking, ScrollView,
+  View, Text, TouchableOpacity, StyleSheet, Alert, FlatList, TextInput, Linking, ScrollView, Image,
 } from 'react-native';
 import * as Location from 'expo-location';
 import {
   getAllStudents, getSignedStudents, getUnsignedStudents, logoutUser,
   getAdminAllowlist, addAdminEmail, removeAdminEntry, getMyAdminScope,
   getCampuses, addCampus, updateCampus, deleteCampus,
+  adminLookupCheckin, adminConfirmCheckin,
 } from '../utils/Storage';
 import { buildStudentsCSV, buildStudentsHTML, downloadCSV, openPDF } from '../utils/exporters';
 import { geocodePlace, reverseGeocode, mapsUrl } from '../utils/geocode';
+import { confirmAsync, notify } from '../utils/ui';
 
 // Horizontal pill selector
 function Chips({ options, value, onChange }) {
@@ -57,6 +59,11 @@ export default function AdminScreen({ navigation }) {
   const [radiusInput, setRadiusInput] = useState('100');
   const [searching, setSearching] = useState(false);
   const [savingLoc, setSavingLoc] = useState(false);
+
+  const [showCheckin, setShowCheckin] = useState(false);
+  const [checkinInput, setCheckinInput] = useState('');
+  const [checkinStudent, setCheckinStudent] = useState(null);
+  const [checkinBusy, setCheckinBusy] = useState(false);
 
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminCampus, setNewAdminCampus] = useState('super');
@@ -130,18 +137,12 @@ export default function AdminScreen({ navigation }) {
     else Alert.alert('Could not add', res.message || 'Failed to add campus.');
   };
 
-  const doDeleteCampus = (c) => {
-    Alert.alert('Delete campus?', `${c.name} — students keep their data but lose their campus link.`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete', style: 'destructive',
-        onPress: async () => {
-          const res = await deleteCampus(c.id);
-          if (res.success) setCampuses(await getCampuses());
-          else Alert.alert('Error', res.message || 'Failed to delete.');
-        },
-      },
-    ]);
+  const doDeleteCampus = async (c) => {
+    const ok = await confirmAsync('Delete campus?', `${c.name} — students keep their data but lose their campus link.`, 'Delete');
+    if (!ok) return;
+    const res = await deleteCampus(c.id);
+    if (res.success) setCampuses(await getCampuses());
+    else Alert.alert('Error', res.message || 'Failed to delete.');
   };
 
   // ---- location ----
@@ -192,6 +193,32 @@ export default function AdminScreen({ navigation }) {
     }
   };
 
+  // ---- on-site check-in (PC / no-phone students) ----
+  // The student shows their personal code; the admin looks them up, matches the
+  // face to the student-card photo, then confirms — proving presence + identity.
+  const doLookupStudent = async () => {
+    if (!checkinInput.trim()) { notify('Enter code', 'Type the code the student is showing you.'); return; }
+    setCheckinBusy(true);
+    const res = await adminLookupCheckin(checkinInput.trim());
+    setCheckinBusy(false);
+    if (res?.success) setCheckinStudent(res);
+    else { setCheckinStudent(null); notify('Not found', res?.message || 'Invalid or expired code.'); }
+  };
+
+  const doConfirmCheckin = async () => {
+    setCheckinBusy(true);
+    const res = await adminConfirmCheckin(checkinInput.trim());
+    setCheckinBusy(false);
+    if (res?.success) {
+      notify('Signed ✅', `${checkinStudent?.first_name || 'Student'} ${checkinStudent?.last_name || ''} has been signed in.`);
+      setCheckinInput('');
+      setCheckinStudent(null);
+      loadData();
+    } else {
+      notify('Could not sign', res?.message || 'Please try again.');
+    }
+  };
+
   // ---- admin invites ----
   const doAddAdmin = async () => {
     const campusId = newAdminCampus === 'super' ? null : newAdminCampus;
@@ -205,26 +232,20 @@ export default function AdminScreen({ navigation }) {
     }
   };
 
-  const doRemoveAdmin = (entry) => {
+  const doRemoveAdmin = async (entry) => {
     const scopeLabel = entry.campus_id ? campusName(entry.campus_id) : 'Super admin (all campuses)';
-    Alert.alert('Remove admin access?', `${entry.email}\n${scopeLabel}`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Remove', style: 'destructive',
-        onPress: async () => {
-          const res = await removeAdminEntry(entry.id);
-          if (res.success) setAllowlist(await getAdminAllowlist());
-          else Alert.alert('Error', res.message || 'Failed to remove.');
-        },
-      },
-    ]);
+    const ok = await confirmAsync('Remove admin access?', `${entry.email}\n${scopeLabel}`, 'Remove');
+    if (!ok) return;
+    const res = await removeAdminEntry(entry.id);
+    if (res.success) setAllowlist(await getAdminAllowlist());
+    else Alert.alert('Error', res.message || 'Failed to remove.');
   };
 
-  const handleLogout = () => {
-    Alert.alert('Logout', 'Are you sure you want to logout?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Logout', onPress: async () => { await logoutUser(); navigation.replace('Login'); } },
-    ]);
+  const handleLogout = async () => {
+    const ok = await confirmAsync('Logout', 'Are you sure you want to logout?', 'Logout');
+    if (!ok) return;
+    await logoutUser();
+    navigation.replace('Login');
   };
 
   const selectedLocCampus = campuses.find((c) => c.id === locCampusId);
@@ -369,6 +390,52 @@ export default function AdminScreen({ navigation }) {
             <TouchableOpacity style={[styles.saveBtn, savingLoc && styles.dlButtonDisabled]} onPress={doSaveLocation} disabled={savingLoc}>
               <Text style={styles.saveBtnText}>{savingLoc ? 'Saving...' : `Save ${selectedLocCampus ? selectedLocCampus.name : ''} location`}</Text>
             </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Check in a student (PC / no-phone): the student shows their personal
+            code; the admin looks them up, matches the face to their student card,
+            then confirms & signs — proving on-campus presence + identity. */}
+        <TouchableOpacity style={styles.manageBtn} onPress={() => setShowCheckin((s) => !s)}>
+          <Text style={styles.manageBtnText}>✅ Check in a student {showCheckin ? '▲' : '▼'}</Text>
+        </TouchableOpacity>
+        {showCheckin && (
+          <View style={styles.panel}>
+            <Text style={styles.panelHint}>Enter the code the student is showing you, verify their student card, then confirm.</Text>
+            <View style={styles.addRow}>
+              <TextInput
+                style={styles.input}
+                placeholder="Student's 6-digit code"
+                value={checkinInput}
+                onChangeText={(v) => { setCheckinInput(v); setCheckinStudent(null); }}
+                keyboardType="number-pad"
+                maxLength={6}
+              />
+              <TouchableOpacity style={styles.smallBtn} onPress={doLookupStudent} disabled={checkinBusy}>
+                <Text style={styles.smallBtnText}>{checkinBusy ? '...' : 'Look up'}</Text>
+              </TouchableOpacity>
+            </View>
+
+            {checkinStudent && (
+              <View style={styles.checkinCard}>
+                {checkinStudent.student_card_image ? (
+                  <Image source={{ uri: checkinStudent.student_card_image }} style={styles.checkinPhoto} />
+                ) : (
+                  <View style={[styles.checkinPhoto, styles.checkinNoPhoto]}>
+                    <Text style={styles.checkinNoPhotoText}>No card photo</Text>
+                  </View>
+                )}
+                <Text style={styles.checkinName}>{checkinStudent.first_name} {checkinStudent.last_name}</Text>
+                <Text style={styles.checkinMeta}>ID: {checkinStudent.student_id || '—'} · {checkinStudent.campus_name || 'No campus'}</Text>
+                {checkinStudent.already_signed ? (
+                  <Text style={styles.checkinSigned}>Already signed for this period ✅</Text>
+                ) : (
+                  <TouchableOpacity style={[styles.confirmBtn, checkinBusy && styles.dlButtonDisabled]} onPress={doConfirmCheckin} disabled={checkinBusy}>
+                    <Text style={styles.confirmBtnText}>{checkinBusy ? 'Signing…' : 'Confirm & sign this student'}</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
           </View>
         )}
 
@@ -519,6 +586,15 @@ const styles = StyleSheet.create({
   radiusInput: { borderWidth: 1, borderColor: '#ddd', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, width: 120, textAlign: 'right' },
   saveBtn: { backgroundColor: '#4CAF50', paddingVertical: 12, borderRadius: 8, alignItems: 'center' },
   saveBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
+  checkinCard: { alignItems: 'center', marginTop: 12, backgroundColor: '#f6faf7', borderRadius: 10, padding: 14, borderWidth: 1, borderColor: '#d8eade' },
+  checkinPhoto: { width: 200, height: 130, borderRadius: 8, resizeMode: 'cover', backgroundColor: '#eee' },
+  checkinNoPhoto: { alignItems: 'center', justifyContent: 'center' },
+  checkinNoPhotoText: { color: '#999', fontSize: 13 },
+  checkinName: { fontSize: 18, fontWeight: 'bold', color: '#222', marginTop: 10 },
+  checkinMeta: { fontSize: 13, color: '#666', marginTop: 2, marginBottom: 10 },
+  checkinSigned: { color: '#2e7d32', fontWeight: 'bold', marginTop: 4 },
+  confirmBtn: { backgroundColor: '#4CAF50', paddingVertical: 12, paddingHorizontal: 20, borderRadius: 8, alignItems: 'center', alignSelf: 'stretch' },
+  confirmBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
   listContainer: { paddingBottom: 20 },
   studentCard: { backgroundColor: '#fff', borderRadius: 10, padding: 15, marginBottom: 10, marginHorizontal: 10, flexDirection: 'row', borderWidth: 1, borderColor: '#eee' },
   studentAvatar: { width: 50, height: 50, borderRadius: 25, backgroundColor: '#4CAF50', justifyContent: 'center', alignItems: 'center', marginRight: 15 },

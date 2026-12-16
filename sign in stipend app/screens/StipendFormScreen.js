@@ -4,6 +4,7 @@ import {
   View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, ScrollView,
 } from 'react-native';
 import { updateUser, getCampuses } from '../utils/Storage';
+import { notify } from '../utils/ui';
 import BackButton from '../components/BackButton';
 
 // Simple pill selector (avoids pulling in a Picker dependency)
@@ -86,15 +87,15 @@ export default function StipendFormScreen({ navigation, route }) {
     };
     const missing = Object.keys(required).filter((k) => !required[k]);
     if (missing.length) {
-      Alert.alert('Missing fields', `Please fill in: ${missing.join(', ')}`);
+      notify('Missing fields', `Please fill in: ${missing.join(', ')}`);
       return;
     }
     if (form.defendedThesis === 'No' && !form.thesisNoReason.trim()) {
-      Alert.alert('Missing fields', 'Please explain why you did not defend your thesis.');
+      notify('Missing fields', 'Please explain why you did not defend your thesis.');
       return;
     }
     if (form.readyToGraduate === 'No' && !form.notReadyReason.trim()) {
-      Alert.alert('Missing fields', 'Please explain why you are not ready to graduate.');
+      notify('Missing fields', 'Please explain why you are not ready to graduate.');
       return;
     }
 
@@ -108,14 +109,13 @@ export default function StipendFormScreen({ navigation, route }) {
         stipendSubmittedAt: new Date().toISOString(),
       });
       if (result.success) {
-        Alert.alert('Submitted', 'Your stipend & transcript information was saved.', [
-          { text: 'OK', onPress: () => navigation.goBack() },
-        ]);
+        notify('Submitted', 'Your stipend & transcript information was saved.');
+        navigation.goBack();
       } else {
-        Alert.alert('Error', result.message || 'Could not save your information.');
+        notify('Error', result.message || 'Could not save your information.');
       }
     } catch (e) {
-      Alert.alert('Error', 'Something went wrong. Please try again.');
+      notify('Error', 'Something went wrong. Please try again.');
     }
     setLoading(false);
   };

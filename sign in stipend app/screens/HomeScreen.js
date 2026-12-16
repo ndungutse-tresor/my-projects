@@ -1,15 +1,20 @@
 // filepath: screens/HomeScreen.js
 import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Alert, Image } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Alert, Image, TextInput, Platform } from 'react-native';
 import * as Location from 'expo-location';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { getCurrentUser, markStudentSigned, logoutUser, getCampusById } from '../utils/Storage';
+import { getCurrentUser, signForStipend, logoutUser, getCampusById, issueMyCheckinCode } from '../utils/Storage';
+import { confirmAsync, notify } from '../utils/ui';
 
 export default function HomeScreen({ navigation }) {
   const [user, setUser] = useState(null);
   const [location, setLocation] = useState(null);
   const [loading, setLoading] = useState(false);
   const [signingLoc, setSigningLoc] = useState(null);
+  const [myCode, setMyCode] = useState(null);
+  const [myCodeExp, setMyCodeExp] = useState(null);
+  const [showCode, setShowCode] = useState(false);
+  const isWeb = Platform.OS === 'web';
 
   useEffect(() => {
     // Reload whenever the screen regains focus (e.g. returning from the form)
@@ -32,137 +37,101 @@ export default function HomeScreen({ navigation }) {
     }
   };
 
+  // Read the device location, returning { latitude, longitude, accuracy, mocked }.
   const getLocation = async () => {
     let { status } = await Location.requestForegroundPermissionsAsync();
     if (status !== 'granted') {
       Alert.alert('Permission denied', 'Location permission is required for signing.');
       return null;
     }
-
-    let loc = await Location.getCurrentPositionAsync({});
+    const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
     setLocation(loc.coords);
-    return loc.coords;
+    return {
+      latitude: loc.coords.latitude,
+      longitude: loc.coords.longitude,
+      accuracy: loc.coords.accuracy,
+      // Android reports when a mock-location app is feeding fake coordinates.
+      mocked: loc.mocked === true,
+    };
   };
 
-  // Great-circle distance in meters between two lat/lng points (haversine).
-  // (expo-location has no computeDistanceBetween helper, so we compute it.)
-  const getDistanceMeters = (a, b) => {
-    const R = 6371000; // Earth radius in meters
-    const toRad = (deg) => (deg * Math.PI) / 180;
-    const dLat = toRad(b.latitude - a.latitude);
-    const dLon = toRad(b.longitude - a.longitude);
-    const lat1 = toRad(a.latitude);
-    const lat2 = toRad(b.latitude);
-    const h =
-      Math.sin(dLat / 2) ** 2 +
-      Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-    return 2 * R * Math.asin(Math.sqrt(h));
-  };
-
-  const isWithin = (coords, loc) => {
-    const distance = getDistanceMeters(
-      { latitude: coords.latitude, longitude: coords.longitude },
-      { latitude: loc.latitude, longitude: loc.longitude }
-    );
-    return distance <= loc.radiusMeters;
-  };
-
-  const authenticateWithBiometric = async () => {
-    const hasHardware = await LocalAuthentication.hasHardwareAsync();
-    const isEnrolled = await LocalAuthentication.isEnrolledAsync();
-    
-    if (!hasHardware || !isEnrolled) {
+  // Mandatory fingerprint/Face ID on phones — this is how we stop someone signing
+  // for another person. If the phone has no biometric set up, self-signing is NOT
+  // allowed; the student must check in at the campus desk instead.
+  const passBiometricGate = async () => {
+    try {
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+      if (!hasHardware || !isEnrolled) {
+        notify(
+          'Fingerprint required',
+          'Set up a fingerprint or Face ID on this phone to sign, or check in at the campus desk using your check-in code.'
+        );
+        return false;
+      }
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Verify your identity to sign for stipend',
+        cancelLabel: 'Cancel',
+        disableDeviceFallback: false,
+      });
+      if (!result.success) notify('Verification failed', 'Fingerprint/Face ID did not match. Please try again.');
+      return result.success;
+    } catch (e) {
       return false;
     }
-
-    const result = await LocalAuthentication.authenticateAsync({
-      promptMessage: 'Verify your identity to sign for stipend',
-      cancelLabel: 'Cancel',
-      disableDeviceFallback: false,
-    });
-
-    return result.success;
   };
 
-  const handleSign = async () => {
-    if (user?.hasSigned) {
-      Alert.alert('Already Signed', 'You have already signed for this period.');
-      return;
-    }
+  const finishSuccess = () => {
+    setUser((prev) => ({ ...prev, hasSigned: true, signedAt: new Date().toISOString() }));
+    notify('Success! 🎉', `You have successfully signed for the stipend.\n\nTime: ${new Date().toLocaleString()}\nVerified on campus (GPS + fingerprint)`);
+  };
 
+  // Phone path: fingerprint (required) + GPS. The server recomputes the distance,
+  // rejects mocked/inaccurate GPS, and decides — the client only reports coords.
+  const handleSignGps = async () => {
+    if (user?.hasSigned) { notify('Already signed', 'You have already signed for this period.'); return; }
+    if (!user?.campusId) { notify('No campus set', 'Please choose your campus in the Stipend & Transcript Form before signing.'); return; }
     setLoading(true);
-    
     try {
-      // Step 1: Biometric verification (if enrolled)
-      if (user?.isBiometricEnrolled) {
-        const authenticated = await authenticateWithBiometric();
-        if (!authenticated) {
-          Alert.alert('Failed', 'Biometric verification failed.');
-          setLoading(false);
-          return;
-        }
-      }
-
-      // Step 2: Location check against the student's own campus
-      if (!user?.campusId) {
-        Alert.alert('No campus set', 'Please choose your campus in the Stipend & Transcript Form before signing.');
-        setLoading(false);
-        return;
-      }
-      const campus = await getCampusById(user.campusId);
-      if (!campus || campus.latitude == null || campus.longitude == null) {
-        Alert.alert('Campus location not set', 'Your campus signing location has not been configured yet. Please contact your admin.');
-        setLoading(false);
-        return;
-      }
-      const loc = { placeName: campus.name, latitude: campus.latitude, longitude: campus.longitude, radiusMeters: campus.radiusMeters };
+      if (!(await passBiometricGate())) { setLoading(false); return; }
       const coords = await getLocation();
-      if (!coords) {
-        setLoading(false);
-        return;
-      }
-
-      if (!isWithin(coords, loc)) {
-        Alert.alert(
-          'Location Failed',
-          `You must be within ${loc.radiusMeters}m of ${loc.placeName} campus to sign for stipend.`
-        );
-        setLoading(false);
-        return;
-      }
-
-      // Step 3: Mark as signed
-      const result = await markStudentSigned(user.id);
-      
-      if (result.success) {
-        setUser(prev => ({ ...prev, hasSigned: true, signedAt: new Date().toISOString() }));
-        Alert.alert(
-          'Success! 🎉', 
-          'You have successfully signed for the stipend.\n\n' +
-          `Time: ${new Date().toLocaleString()}\n` +
-          `Location: On campus`
-        );
-      } else {
-        Alert.alert('Error', 'Failed to record your signing. Please try again.');
-      }
+      if (!coords) { setLoading(false); return; }
+      const result = await signForStipend({
+        lat: coords.latitude,
+        lng: coords.longitude,
+        accuracy: coords.accuracy,
+        mocked: coords.mocked,
+      });
+      if (result?.success) finishSuccess();
+      else notify('Could not sign', result?.message || 'Please try again.');
     } catch (error) {
-      Alert.alert('Error', 'Something went wrong. Please try again.');
+      notify('Error', 'Something went wrong. Please try again.');
     }
-    
     setLoading(false);
   };
 
-  const handleLogout = () => {
-    Alert.alert('Logout', 'Are you sure you want to logout?', [
-      { text: 'Cancel', style: 'cancel' },
-      { 
-        text: 'Logout', 
-        onPress: async () => {
-          await logoutUser();
-          navigation.replace('Login');
-        }
-      }
-    ]);
+  // PC / no-phone path: generate a personal check-in code to SHOW the on-campus
+  // admin. The admin matches your face to your student card, then signs you —
+  // so the code is useless to anyone off campus.
+  const showMyCheckinCode = async () => {
+    if (user?.hasSigned) { notify('Already signed', 'You have already signed for this period.'); return; }
+    if (!user?.campusId) { notify('No campus set', 'Please choose your campus in the Stipend & Transcript Form first.'); return; }
+    setLoading(true);
+    try {
+      const res = await issueMyCheckinCode(5);
+      if (res.success) { setMyCode(res.code); setMyCodeExp(res.expiresAt); setShowCode(true); }
+      else notify('Could not create code', res.message || 'Please try again.');
+    } catch (e) {
+      notify('Error', 'Something went wrong. Please try again.');
+    }
+    setLoading(false);
+  };
+
+  const handleLogout = async () => {
+    const ok = await confirmAsync('Logout', 'Are you sure you want to logout?', 'Logout');
+    if (!ok) return;
+    await logoutUser();
+    navigation.replace('Login');
   };
 
   if (!user) {
@@ -236,18 +205,49 @@ export default function HomeScreen({ navigation }) {
       </TouchableOpacity>
 
       {!user.hasSigned && (
-        <TouchableOpacity
-          style={[styles.signButton, loading && styles.signButtonDisabled]}
-          onPress={handleSign}
-          disabled={loading}
-        >
-          <Text style={styles.signButtonText}>
-            {loading ? 'Processing...' : 'Sign for Stipend'}
-          </Text>
-        </TouchableOpacity>
+        <>
+          {/* Phone: fingerprint + GPS. Hidden on PC (a laptop can't prove it's
+              really on campus), where check-in with an admin is used instead. */}
+          {!isWeb && (
+            <TouchableOpacity
+              style={[styles.signButton, loading && styles.signButtonDisabled]}
+              onPress={handleSignGps}
+              disabled={loading}
+            >
+              <Text style={styles.signButtonText}>
+                {loading ? 'Processing...' : 'Sign for Stipend (Fingerprint + GPS)'}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {/* PC / no-phone: show a personal code to the on-campus admin, who
+              matches your face to your student card and signs you in. */}
+          <TouchableOpacity
+            style={[styles.codeSignButton, loading && styles.signButtonDisabled]}
+            onPress={showMyCheckinCode}
+            disabled={loading}
+          >
+            <Text style={styles.signButtonText}>
+              {loading ? 'Processing...' : (isWeb ? 'Sign at campus desk — get my code' : 'No fingerprint? Check in at campus desk')}
+            </Text>
+          </TouchableOpacity>
+
+          {showCode && myCode && (
+            <View style={styles.codeBox}>
+              <Text style={styles.codeHint}>Show this code to your campus admin at the signing desk:</Text>
+              <Text style={styles.myCode}>{myCode}</Text>
+              <Text style={styles.codeExpiry}>
+                Expires {myCodeExp ? new Date(myCodeExp).toLocaleTimeString() : 'soon'} · they will verify your student card before signing you
+              </Text>
+              <TouchableOpacity style={styles.refreshCode} onPress={showMyCheckinCode} disabled={loading}>
+                <Text style={styles.refreshCodeText}>↻ New code</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </>
       )}
 
-      {user.isBiometricEnrolled && (
+      {user.isBiometricEnrolled && !isWeb && (
         <View style={styles.biometricBadge}>
           <Text style={styles.biometricText}>👆 Fingerprint Enabled</Text>
         </View>
@@ -388,10 +388,72 @@ const styles = StyleSheet.create({
     padding: 18,
     borderRadius: 10,
     alignItems: 'center',
-    marginBottom: 20,
+    marginBottom: 12,
   },
   signButtonDisabled: {
     backgroundColor: '#ccc',
+  },
+  codeToggle: {
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  codeToggleText: {
+    color: '#1565c0',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  codeBox: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+  },
+  codeHint: {
+    fontSize: 13,
+    color: '#666',
+    marginBottom: 10,
+  },
+  codeInput: {
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 22,
+    letterSpacing: 6,
+    textAlign: 'center',
+    marginBottom: 12,
+  },
+  codeSignButton: {
+    backgroundColor: '#1565c0',
+    padding: 16,
+    borderRadius: 10,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  myCode: {
+    fontSize: 44,
+    fontWeight: 'bold',
+    color: '#0d47a1',
+    letterSpacing: 10,
+    textAlign: 'center',
+    marginVertical: 8,
+  },
+  codeExpiry: {
+    fontSize: 12,
+    color: '#666',
+    textAlign: 'center',
+  },
+  refreshCode: {
+    marginTop: 12,
+    alignItems: 'center',
+  },
+  refreshCodeText: {
+    color: '#1565c0',
+    fontWeight: 'bold',
+    fontSize: 14,
   },
   signButtonText: {
     color: '#fff',
