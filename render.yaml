@@ -1,0 +1,23 @@
+# Render Blueprint for the Hafi Yawe web app (Expo static export).
+# Deploy: Render Dashboard -> New -> Blueprint -> pick this repo.
+# Gives a free https://hafi-yawe.onrender.com site (rename `name` to change it).
+services:
+  - type: web
+    name: hafi-yawe
+    runtime: static
+    rootDir: "sign in stipend app"
+    buildCommand: npm install && npx expo export -p web
+    staticPublishPath: dist
+    pullRequestPreviewsEnabled: false
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+    routes:
+      # Single-page app: serve index.html for any path (OAuth return, refresh).
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: Cache-Control
+        value: public, max-age=0, must-revalidate
