@@ -255,6 +255,25 @@ export const signForStipend = async ({ lat, lng, accuracy, mocked } = {}) => {
   return data; // { success, message?, distance?, method?, signed_at? }
 };
 
+// The signed-in student's own signing history (permanent record, per account).
+// RLS (sign_events_select_own) ensures a student only sees their own rows.
+export const getMySignHistory = async () => {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.user) return [];
+  const { data, error } = await supabase
+    .from('sign_events')
+    .select('id, method, created_at, distance_m')
+    .eq('user_id', session.user.id)
+    .order('created_at', { ascending: false });
+  if (error) return [];
+  return (data || []).map((r) => ({
+    id: r.id,
+    method: r.method,
+    createdAt: r.created_at,
+    distance: r.distance_m,
+  }));
+};
+
 // Student (PC / no-phone): generate a short personal check-in code to show the
 // on-campus admin at the signing desk.
 export const issueMyCheckinCode = async (ttlMinutes = 5) => {
@@ -262,6 +281,22 @@ export const issueMyCheckinCode = async (ttlMinutes = 5) => {
   if (error) return { success: false, message: error.message };
   const row = Array.isArray(data) ? data[0] : data;
   return { success: true, code: row?.code, expiresAt: row?.expires_at };
+};
+
+// Admin: signing history from the permanent log, scoped to the admin's campuses.
+// p_month is optional 'YYYY-MM'; omit for all-time. Returns camelCase rows.
+export const getSignHistory = async (month = null) => {
+  const { data, error } = await supabase.rpc('admin_sign_history', { p_month: month });
+  if (error) return [];
+  return (data || []).map((r) => ({
+    createdAt: r.created_at,
+    firstName: r.first_name,
+    lastName: r.last_name,
+    studentId: r.student_id,
+    campusName: r.campus_name,
+    method: r.method,
+    confirmedBy: r.confirmed_by,
+  }));
 };
 
 // Admin: look a student up by the code they are showing (to match their face to

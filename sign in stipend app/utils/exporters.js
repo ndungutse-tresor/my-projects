@@ -72,6 +72,45 @@ export const buildStudentsHTML = (students, title = 'Stipend Report') => {
     ${cards}</body></html>`;
 };
 
+// ---- Monthly signing history (from sign_events) ----------------------------
+const methodText = (m) =>
+  m === 'gps' ? 'On campus (GPS)' : m === 'checkin' ? 'Admin check-in' : m === 'code' ? 'On-site code' : m;
+
+const HISTORY_COLUMNS = [
+  ['Date & Time', (r) => (r.createdAt ? new Date(r.createdAt).toLocaleString() : '')],
+  ['Student', (r) => `${r.firstName || ''} ${r.lastName || ''}`.trim()],
+  ['Student ID', (r) => r.studentId],
+  ['Campus', (r) => r.campusName],
+  ['Method', (r) => methodText(r.method)],
+  ['Confirmed By', (r) => r.confirmedBy || '—'],
+];
+
+export const buildHistoryCSV = (rows) => {
+  const header = HISTORY_COLUMNS.map((c) => csvCell(c[0])).join(',');
+  const body = rows.map((r) => HISTORY_COLUMNS.map((c) => csvCell(c[1](r))).join(','));
+  return [header, ...body].join('\r\n');
+};
+
+export const buildHistoryHTML = (rows, title = 'Signing History') => {
+  const head = HISTORY_COLUMNS.map((c) => `<th>${esc(c[0])}</th>`).join('');
+  const body = rows
+    .map((r) => `<tr>${HISTORY_COLUMNS.map((c) => `<td>${esc(c[1](r))}</td>`).join('')}</tr>`)
+    .join('');
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
+    <style>
+      body{font-family:Arial,Helvetica,sans-serif;color:#222;padding:20px}
+      h1{color:#2e7d32;margin-bottom:4px}
+      .meta{color:#666;margin-bottom:16px}
+      table{width:100%;border-collapse:collapse;font-size:12px}
+      th,td{border:1px solid #ddd;padding:6px 8px;text-align:left}
+      th{background:#2e7d32;color:#fff}
+      tr:nth-child(even){background:#fafafa}
+    </style></head>
+    <body><h1>${esc(title)}</h1>
+    <div class="meta">${rows.length} signing(s) — generated ${new Date().toLocaleString()}</div>
+    <table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></body></html>`;
+};
+
 // Download a CSV file (web) / share it as text (native).
 export const downloadCSV = async (filename, csv) => {
   if (Platform.OS === 'web') {

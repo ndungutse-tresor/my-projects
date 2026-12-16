@@ -1,9 +1,9 @@
 // filepath: screens/HomeScreen.js
 import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Alert, Image, TextInput, Platform } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Alert, Image, TextInput, Platform, ScrollView } from 'react-native';
 import * as Location from 'expo-location';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { getCurrentUser, signForStipend, logoutUser, getCampusById, issueMyCheckinCode } from '../utils/Storage';
+import { getCurrentUser, signForStipend, logoutUser, getCampusById, issueMyCheckinCode, getMySignHistory } from '../utils/Storage';
 import { confirmAsync, notify } from '../utils/ui';
 
 export default function HomeScreen({ navigation }) {
@@ -14,7 +14,12 @@ export default function HomeScreen({ navigation }) {
   const [myCode, setMyCode] = useState(null);
   const [myCodeExp, setMyCodeExp] = useState(null);
   const [showCode, setShowCode] = useState(false);
+  const [history, setHistory] = useState([]);
   const isWeb = Platform.OS === 'web';
+
+  // Friendly label for how a signing was verified.
+  const methodLabel = (m) =>
+    m === 'gps' ? 'On campus (GPS)' : m === 'checkin' ? 'Verified by admin' : m === 'code' ? 'On-site code' : m;
 
   useEffect(() => {
     // Reload whenever the screen regains focus (e.g. returning from the form)
@@ -25,6 +30,7 @@ export default function HomeScreen({ navigation }) {
   const loadUser = async () => {
     const currentUser = await getCurrentUser();
     setUser(currentUser);
+    setHistory(await getMySignHistory());
     if (currentUser?.campusId) {
       const campus = await getCampusById(currentUser.campusId);
       setSigningLoc(
@@ -143,7 +149,7 @@ export default function HomeScreen({ navigation }) {
   }
 
   return (
-    <View style={styles.container}>
+    <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
       <View style={styles.header}>
         <Text style={styles.welcomeText}>Welcome,</Text>
         <Text style={styles.nameText}>{user.firstName} {user.lastName}</Text>
@@ -264,10 +270,27 @@ export default function HomeScreen({ navigation }) {
         </Text>
       </View>
 
+      <View style={styles.historyCard}>
+        <Text style={styles.historyTitle}>My signing history</Text>
+        {history.length === 0 ? (
+          <Text style={styles.historyEmpty}>No signings yet. Your records will appear here.</Text>
+        ) : (
+          history.map((h) => (
+            <View key={h.id} style={styles.historyRow}>
+              <Text style={styles.historyCheck}>✅</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.historyDate}>{new Date(h.createdAt).toLocaleString()}</Text>
+                <Text style={styles.historyMethod}>{methodLabel(h.method)}</Text>
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+
       <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
         <Text style={styles.logoutText}>Logout</Text>
       </TouchableOpacity>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -276,6 +299,49 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#f5f5f5',
     padding: 20,
+  },
+  scrollContent: {
+    paddingBottom: 40,
+  },
+  historyCard: {
+    backgroundColor: '#fff',
+    borderRadius: 15,
+    padding: 20,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#eee',
+  },
+  historyTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#333',
+    marginBottom: 12,
+  },
+  historyEmpty: {
+    fontSize: 14,
+    color: '#999',
+    fontStyle: 'italic',
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#f0f0f0',
+  },
+  historyCheck: {
+    fontSize: 18,
+    marginRight: 12,
+  },
+  historyDate: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#333',
+  },
+  historyMethod: {
+    fontSize: 13,
+    color: '#666',
+    marginTop: 2,
   },
   header: {
     marginBottom: 20,

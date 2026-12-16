@@ -8,9 +8,9 @@ import {
   getAllStudents, getSignedStudents, getUnsignedStudents, logoutUser,
   getAdminAllowlist, addAdminEmail, removeAdminEntry, getMyAdminScope,
   getCampuses, addCampus, updateCampus, deleteCampus,
-  adminLookupCheckin, adminConfirmCheckin,
+  adminLookupCheckin, adminConfirmCheckin, getSignHistory,
 } from '../utils/Storage';
-import { buildStudentsCSV, buildStudentsHTML, downloadCSV, openPDF } from '../utils/exporters';
+import { buildStudentsCSV, buildStudentsHTML, buildHistoryCSV, buildHistoryHTML, downloadCSV, openPDF } from '../utils/exporters';
 import { geocodePlace, reverseGeocode, mapsUrl } from '../utils/geocode';
 import { confirmAsync, notify } from '../utils/ui';
 
@@ -50,6 +50,10 @@ export default function AdminScreen({ navigation }) {
   const [showCampuses, setShowCampuses] = useState(false);
   const [showLocation, setShowLocation] = useState(false);
   const [showAdmins, setShowAdmins] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyMonth, setHistoryMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [historyRows, setHistoryRows] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const [newCampusName, setNewCampusName] = useState('');
 
@@ -128,6 +132,27 @@ export default function AdminScreen({ navigation }) {
     setExporting(true);
     await openPDF(buildStudentsHTML(data, `Stipend Report - ${exportLabel()}`));
     setExporting(false);
+  };
+
+  // ---- monthly signing history (from the permanent sign_events log) ----
+  const doLoadHistory = async () => {
+    setHistoryLoading(true);
+    const month = historyMonth.trim() || null;
+    setHistoryRows(await getSignHistory(month));
+    setHistoryLoading(false);
+  };
+
+  const historyLabel = () => (historyMonth.trim() ? historyMonth.trim() : 'all-time');
+
+  const doExportHistoryCSV = async () => {
+    if (!historyRows.length) { notify('Nothing to export', 'Load a month with signings first.'); return; }
+    const res = await downloadCSV(`signing-history-${historyLabel()}.csv`, buildHistoryCSV(historyRows));
+    if (!res.success) notify('Export failed', res.message || 'Could not export CSV.');
+  };
+
+  const doExportHistoryPDF = async () => {
+    if (!historyRows.length) { notify('Nothing to export', 'Load a month with signings first.'); return; }
+    await openPDF(buildHistoryHTML(historyRows, `Signing History — ${historyLabel()}`));
   };
 
   // ---- campuses ----
@@ -329,6 +354,46 @@ export default function AdminScreen({ navigation }) {
             <Text style={styles.dlButtonText}>⬇ Details (PDF)</Text>
           </TouchableOpacity>
         </View>
+
+        {/* Monthly signing history (permanent record, printable) */}
+        <TouchableOpacity style={styles.manageBtn} onPress={() => setShowHistory((s) => !s)}>
+          <Text style={styles.manageBtnText}>📅 Monthly history {showHistory ? '▲' : '▼'}</Text>
+        </TouchableOpacity>
+        {showHistory && (
+          <View style={styles.panel}>
+            <Text style={styles.panelHint}>Enter a month (YYYY-MM), or clear it for all-time, then Load. Export to print.</Text>
+            <View style={styles.addRow}>
+              <TextInput
+                style={styles.input}
+                placeholder="2026-12"
+                value={historyMonth}
+                onChangeText={setHistoryMonth}
+                autoCapitalize="none"
+              />
+              <TouchableOpacity style={styles.smallBtn} onPress={doLoadHistory} disabled={historyLoading}>
+                <Text style={styles.smallBtnText}>{historyLoading ? '...' : 'Load'}</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.historyCount}>
+              {historyRows.length} signing(s){historyMonth.trim() ? ` in ${historyMonth.trim()}` : ' (all-time)'}
+            </Text>
+            {historyRows.slice(0, 8).map((r, i) => (
+              <View key={i} style={styles.histItem}>
+                <Text style={styles.histName}>{r.firstName} {r.lastName} · {r.studentId || '—'}</Text>
+                <Text style={styles.histMeta}>{new Date(r.createdAt).toLocaleString()} · {r.campusName || '—'}</Text>
+              </View>
+            ))}
+            {historyRows.length > 8 && <Text style={styles.histMore}>…and {historyRows.length - 8} more (in the export)</Text>}
+            <View style={styles.downloadRow}>
+              <TouchableOpacity style={styles.dlButton} onPress={doExportHistoryCSV}>
+                <Text style={styles.dlButtonText}>⬇ History (CSV)</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.dlButton, styles.dlButtonAlt]} onPress={doExportHistoryPDF}>
+                <Text style={styles.dlButtonText}>⬇ History (PDF)</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
 
         {/* Signing location (per campus) */}
         <TouchableOpacity style={styles.manageBtn} onPress={() => setShowLocation((s) => !s)}>
@@ -554,7 +619,12 @@ const styles = StyleSheet.create({
   chipText: { color: '#555', fontSize: 13 },
   chipTextSelected: { color: '#fff', fontWeight: 'bold' },
   controls: { paddingHorizontal: 10, paddingTop: 6 },
-  downloadRow: { flexDirection: 'row', gap: 8 },
+  downloadRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  historyCount: { fontSize: 13, fontWeight: 'bold', color: '#333', marginBottom: 6 },
+  histItem: { paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#f0f0f0' },
+  histName: { fontSize: 14, color: '#333', fontWeight: '600' },
+  histMeta: { fontSize: 12, color: '#888', marginTop: 1 },
+  histMore: { fontSize: 12, color: '#888', fontStyle: 'italic', marginTop: 4, marginBottom: 4 },
   dlButton: { flex: 1, backgroundColor: '#4CAF50', paddingVertical: 12, borderRadius: 8, alignItems: 'center' },
   dlButtonAlt: { backgroundColor: '#1565c0' },
   dlButtonDisabled: { opacity: 0.6 },
