@@ -9,6 +9,7 @@ import {
   getAdminAllowlist, addAdminEmail, removeAdminEntry, getMyAdminScope,
   getCampuses, addCampus, updateCampus, deleteCampus,
   adminLookupCheckin, adminConfirmCheckin, getSignHistory,
+  getManagedFormFields, addFormField, deleteFormField, updateFormField,
 } from '../utils/Storage';
 import { buildStudentsCSV, buildStudentsHTML, buildHistoryCSV, buildHistoryHTML, downloadCSV, openPDF } from '../utils/exporters';
 import { geocodePlace, reverseGeocode, mapsUrl } from '../utils/geocode';
@@ -55,6 +56,14 @@ export default function AdminScreen({ navigation }) {
   const [historyRows, setHistoryRows] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
+  const [showForm, setShowForm] = useState(false);
+  const [formFields, setFormFields] = useState([]);
+  const [newFieldLabel, setNewFieldLabel] = useState('');
+  const [newFieldType, setNewFieldType] = useState('text');
+  const [newFieldOptions, setNewFieldOptions] = useState('');
+  const [newFieldRequired, setNewFieldRequired] = useState(false);
+  const [newFieldScope, setNewFieldScope] = useState('super'); // 'super' = all campuses
+
   const [newCampusName, setNewCampusName] = useState('');
 
   const [locCampusId, setLocCampusId] = useState(null);
@@ -94,7 +103,39 @@ export default function AdminScreen({ navigation }) {
       setLocCampusId(manageable[0].id);
       setRadiusInput(String(manageable[0].radiusMeters));
     }
+    setFormFields(await getManagedFormFields());
+    if (!sc.isSuperAdmin && manageable.length) setNewFieldScope(manageable[0].id);
     setLoading(false);
+  };
+
+  // ---- manage custom form questions ----
+  const doAddField = async () => {
+    const res = await addFormField({
+      label: newFieldLabel,
+      fieldType: newFieldType,
+      options: newFieldType === 'dropdown' ? newFieldOptions.split(',').map((s) => s.trim()).filter(Boolean) : [],
+      required: newFieldRequired,
+      sortOrder: formFields.length,
+      campusId: newFieldScope === 'super' ? null : newFieldScope,
+    });
+    if (res.success) {
+      setNewFieldLabel(''); setNewFieldOptions(''); setNewFieldType('text'); setNewFieldRequired(false);
+      setFormFields(await getManagedFormFields());
+    } else notify('Could not add question', res.message || 'Failed.');
+  };
+
+  const doToggleFieldActive = async (f) => {
+    const res = await updateFormField(f.id, { active: !f.active });
+    if (res.success) setFormFields(await getManagedFormFields());
+    else notify('Error', res.message || 'Failed to update.');
+  };
+
+  const doDeleteField = async (f) => {
+    const ok = await confirmAsync('Delete question?', `"${f.label}" — students will no longer see it.`, 'Delete');
+    if (!ok) return;
+    const res = await deleteFormField(f.id);
+    if (res.success) setFormFields(await getManagedFormFields());
+    else notify('Error', res.message || 'Failed to delete.');
   };
 
   const campusName = (id) => campuses.find((c) => c.id === id)?.name || 'Unknown';
@@ -121,7 +162,7 @@ export default function AdminScreen({ navigation }) {
     const data = getDisplayData();
     if (!data.length) { Alert.alert('Nothing to export', 'No students in this view.'); return; }
     setExporting(true);
-    const res = await downloadCSV(`stipend-${exportLabel()}.csv`, buildStudentsCSV(data));
+    const res = await downloadCSV(`stipend-${exportLabel()}.csv`, buildStudentsCSV(data, formFields));
     setExporting(false);
     if (!res.success) Alert.alert('Export failed', res.message || 'Could not export CSV.');
   };
@@ -130,7 +171,7 @@ export default function AdminScreen({ navigation }) {
     const data = getDisplayData();
     if (!data.length) { Alert.alert('Nothing to export', 'No students in this view.'); return; }
     setExporting(true);
-    await openPDF(buildStudentsHTML(data, `Stipend Report - ${exportLabel()}`));
+    await openPDF(buildStudentsHTML(data, `Stipend Report - ${exportLabel()}`, formFields));
     setExporting(false);
   };
 
@@ -395,6 +436,71 @@ export default function AdminScreen({ navigation }) {
           </View>
         )}
 
+        {/* Manage the student form (custom questions) */}
+        <TouchableOpacity style={styles.manageBtn} onPress={() => setShowForm((s) => !s)}>
+          <Text style={styles.manageBtnText}>📋 Manage student form {showForm ? '▲' : '▼'}</Text>
+        </TouchableOpacity>
+        {showForm && (
+          <View style={styles.panel}>
+            <Text style={styles.panelHint}>Add questions students answer in the Stipend & Transcript form. The built-in fields always stay.</Text>
+
+            {formFields.length === 0 ? (
+              <Text style={styles.empty}>No custom questions yet.</Text>
+            ) : (
+              formFields.map((f) => (
+                <View key={f.id} style={styles.rowItem}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rowItemText}>
+                      {f.label}{f.required ? ' *' : ''} {f.active ? '' : '(hidden)'}
+                    </Text>
+                    <Text style={styles.rowItemSub}>
+                      {f.fieldType}{f.fieldType === 'dropdown' && f.options?.length ? ` [${f.options.join(', ')}]` : ''} · {f.campusId ? campusName(f.campusId) : 'All campuses'}
+                    </Text>
+                  </View>
+                  <TouchableOpacity onPress={() => doToggleFieldActive(f)}>
+                    <Text style={styles.locLink}>{f.active ? 'Hide' : 'Show'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => doDeleteField(f)}>
+                    <Text style={styles.removeText}>  Delete</Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+
+            <Text style={[styles.panelHint, { marginTop: 12 }]}>Add a new question</Text>
+            <TextInput style={styles.input} placeholder="Question label (e.g. Bank account number)" value={newFieldLabel} onChangeText={setNewFieldLabel} />
+            <Text style={styles.miniLabel}>Type</Text>
+            <Chips
+              options={[
+                { label: 'Text', value: 'text' }, { label: 'Number', value: 'number' },
+                { label: 'Dropdown', value: 'dropdown' }, { label: 'Yes/No', value: 'yesno' }, { label: 'Date', value: 'date' },
+              ]}
+              value={newFieldType}
+              onChange={setNewFieldType}
+            />
+            {newFieldType === 'dropdown' && (
+              <TextInput style={[styles.input, { marginTop: 8 }]} placeholder="Choices, comma-separated (e.g. A, B, C)" value={newFieldOptions} onChangeText={setNewFieldOptions} />
+            )}
+            <Text style={styles.miniLabel}>Applies to</Text>
+            <Chips
+              options={[
+                ...(scope.isSuperAdmin ? [{ label: 'All campuses', value: 'super' }] : []),
+                ...manageableCampuses.map((c) => ({ label: c.name, value: c.id })),
+              ]}
+              value={newFieldScope}
+              onChange={setNewFieldScope}
+            />
+            <View style={styles.reqRow}>
+              <TouchableOpacity style={[styles.reqToggle, newFieldRequired && styles.reqToggleOn]} onPress={() => setNewFieldRequired((r) => !r)}>
+                <Text style={[styles.reqToggleText, newFieldRequired && styles.reqToggleTextOn]}>{newFieldRequired ? '☑' : '☐'} Required</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.saveBtn} onPress={doAddField}>
+                <Text style={styles.saveBtnText}>Add question</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
         {/* Signing location (per campus) */}
         <TouchableOpacity style={styles.manageBtn} onPress={() => setShowLocation((s) => !s)}>
           <Text style={styles.manageBtnText}>📍 Signing location {showLocation ? '▲' : '▼'}</Text>
@@ -625,6 +731,12 @@ const styles = StyleSheet.create({
   histName: { fontSize: 14, color: '#333', fontWeight: '600' },
   histMeta: { fontSize: 12, color: '#888', marginTop: 1 },
   histMore: { fontSize: 12, color: '#888', fontStyle: 'italic', marginTop: 4, marginBottom: 4 },
+  miniLabel: { fontSize: 12, color: '#666', fontWeight: 'bold', marginTop: 10, marginBottom: 6 },
+  reqRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 12, gap: 10 },
+  reqToggle: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 8, borderWidth: 1, borderColor: '#ddd' },
+  reqToggleOn: { backgroundColor: '#e8f5e9', borderColor: '#4CAF50' },
+  reqToggleText: { color: '#555', fontSize: 14 },
+  reqToggleTextOn: { color: '#2e7d32', fontWeight: 'bold' },
   dlButton: { flex: 1, backgroundColor: '#4CAF50', paddingVertical: 12, borderRadius: 8, alignItems: 'center' },
   dlButtonAlt: { backgroundColor: '#1565c0' },
   dlButtonDisabled: { opacity: 0.6 },

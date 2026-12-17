@@ -32,16 +32,21 @@ const COLUMNS = [
 
 const csvCell = (v) => `"${(v == null ? '' : String(v)).replace(/"/g, '""')}"`;
 
-export const buildStudentsCSV = (students) => {
-  const header = COLUMNS.map((c) => csvCell(c[0])).join(',');
-  const rows = students.map((u) => COLUMNS.map((c) => csvCell(c[1](u))).join(','));
+// customFields: optional [{id,label}] admin-defined questions to append as columns.
+export const buildStudentsCSV = (students, customFields = []) => {
+  const header = [...COLUMNS.map((c) => c[0]), ...customFields.map((f) => f.label)].map(csvCell).join(',');
+  const rows = students.map((u) => {
+    const base = COLUMNS.map((c) => csvCell(c[1](u)));
+    const custom = customFields.map((f) => csvCell((u.customFormAnswers || {})[f.id]));
+    return [...base, ...custom].join(',');
+  });
   return [header, ...rows].join('\r\n');
 };
 
 const esc = (v) =>
   (v == null ? '' : String(v)).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-export const buildStudentsHTML = (students, title = 'Stipend Report') => {
+export const buildStudentsHTML = (students, title = 'Stipend Report', customFields = []) => {
   const cards = students
     .map(
       (u) => `
@@ -50,6 +55,9 @@ export const buildStudentsHTML = (students, title = 'Stipend Report') => {
       <table>
         ${COLUMNS.filter((c) => c[0] !== 'Full Name')
           .map((c) => `<tr><th>${esc(c[0])}</th><td>${esc(c[1](u))}</td></tr>`)
+          .join('')}
+        ${customFields
+          .map((f) => `<tr><th>${esc(f.label)}</th><td>${esc((u.customFormAnswers || {})[f.id])}</td></tr>`)
           .join('')}
       </table>
     </div>`

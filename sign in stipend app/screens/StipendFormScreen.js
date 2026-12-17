@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, ScrollView,
 } from 'react-native';
-import { updateUser, getCampuses } from '../utils/Storage';
+import { updateUser, getCampuses, getFormFieldsForStudent } from '../utils/Storage';
 import { notify } from '../utils/ui';
 import BackButton from '../components/BackButton';
 
@@ -70,7 +70,33 @@ export default function StipendFormScreen({ navigation, route }) {
     getCampuses().then(setCampuses);
   }, []);
 
+  // Admin-managed custom questions (global + the student's selected campus).
+  const [customFields, setCustomFields] = useState([]);
+  const [customAnswers, setCustomAnswers] = useState(user.customFormAnswers || {});
+  useEffect(() => {
+    const selected = campuses.find((c) => c.name === form.campus);
+    getFormFieldsForStudent(selected ? selected.id : null).then(setCustomFields);
+  }, [form.campus, campuses]);
+
   const set = (k, v) => setForm((p) => ({ ...p, [k]: v }));
+  const setAnswer = (id, v) => setCustomAnswers((p) => ({ ...p, [id]: v }));
+
+  const renderCustomField = (f) => {
+    const value = customAnswers[f.id] ?? '';
+    if (f.fieldType === 'yesno') {
+      return <Selector key={f.id} label={f.label} required={f.required} options={['Yes', 'No']} value={value} onChange={(v) => setAnswer(f.id, v)} />;
+    }
+    if (f.fieldType === 'dropdown') {
+      return <Selector key={f.id} label={f.label} required={f.required} options={f.options} value={value} onChange={(v) => setAnswer(f.id, v)} />;
+    }
+    if (f.fieldType === 'number') {
+      return <Field key={f.id} label={f.label} required={f.required} value={value} onChange={(v) => setAnswer(f.id, v)} keyboardType="numeric" />;
+    }
+    if (f.fieldType === 'date') {
+      return <Field key={f.id} label={f.label} required={f.required} value={value} onChange={(v) => setAnswer(f.id, v)} placeholder="YYYY-MM-DD" />;
+    }
+    return <Field key={f.id} label={f.label} required={f.required} value={value} onChange={(v) => setAnswer(f.id, v)} />;
+  };
 
   const handleSubmit = async () => {
     const required = {
@@ -86,6 +112,10 @@ export default function StipendFormScreen({ navigation, route }) {
       'Ready to graduate': form.readyToGraduate,
     };
     const missing = Object.keys(required).filter((k) => !required[k]);
+    // Required admin custom questions too.
+    for (const f of customFields) {
+      if (f.required && !String(customAnswers[f.id] ?? '').trim()) missing.push(f.label);
+    }
     if (missing.length) {
       notify('Missing fields', `Please fill in: ${missing.join(', ')}`);
       return;
@@ -105,6 +135,7 @@ export default function StipendFormScreen({ navigation, route }) {
       const result = await updateUser(user.id, {
         ...form,
         campusId: selectedCampus ? selectedCampus.id : null,
+        customFormAnswers: customAnswers,
         stipendFormCompleted: true,
         stipendSubmittedAt: new Date().toISOString(),
       });
@@ -156,6 +187,13 @@ export default function StipendFormScreen({ navigation, route }) {
       <Selector label="Are you ready to graduate?" required options={['Yes', 'No']} value={form.readyToGraduate} onChange={(v) => set('readyToGraduate', v)} />
       {form.readyToGraduate === 'No' && (
         <Field label="If No, why?" required value={form.notReadyReason} onChange={(v) => set('notReadyReason', v)} multiline />
+      )}
+
+      {customFields.length > 0 && (
+        <>
+          <Text style={styles.sectionNote}>Additional questions</Text>
+          {customFields.map((f) => renderCustomField(f))}
+        </>
       )}
 
       <View style={styles.noteBox}>

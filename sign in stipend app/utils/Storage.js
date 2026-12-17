@@ -47,6 +47,7 @@ const toAppUser = (row, fallbackEmail) => {
     notReadyReason: row.not_ready_reason ?? '',
     stipendFormCompleted: row.stipend_form_completed ?? false,
     stipendSubmittedAt: row.stipend_submitted_at ?? null,
+    customFormAnswers: row.custom_form_answers ?? {},
   };
 };
 
@@ -81,6 +82,7 @@ const FIELD_MAP = {
   notReadyReason: 'not_ready_reason',
   stipendFormCompleted: 'stipend_form_completed',
   stipendSubmittedAt: 'stipend_submitted_at',
+  customFormAnswers: 'custom_form_answers',
 };
 
 const toDbUpdates = (updates) => {
@@ -405,6 +407,80 @@ export const getMyAdminScope = async () => {
     .map((x) => (x && typeof x === 'object' ? Object.values(x)[0] : x))
     .filter(Boolean);
   return { isSuperAdmin: !!superRes.data, campusIds };
+};
+
+// ---- custom form fields (admin-managed questions on top of the fixed form) --
+
+const toField = (row) => ({
+  id: row.id,
+  campusId: row.campus_id,          // null = all campuses
+  label: row.label,
+  fieldType: row.field_type,        // text | number | dropdown | yesno | date
+  options: row.options || [],
+  required: row.required,
+  sortOrder: row.sort_order,
+  active: row.active,
+});
+
+// Active questions a given student should see: global (campus_id null) + their campus.
+export const getFormFieldsForStudent = async (campusId) => {
+  const { data, error } = await supabase
+    .from('custom_form_fields')
+    .select('*')
+    .eq('active', true)
+    .order('sort_order')
+    .order('created_at');
+  if (error) return [];
+  return (data || [])
+    .map(toField)
+    .filter((f) => f.campusId == null || f.campusId === campusId);
+};
+
+// All questions the current admin can manage (RLS already scopes writes; for the
+// list we show global + every campus to super admins, or global + own campuses).
+export const getManagedFormFields = async () => {
+  const { data, error } = await supabase
+    .from('custom_form_fields')
+    .select('*')
+    .order('sort_order')
+    .order('created_at');
+  if (error) return [];
+  return (data || []).map(toField);
+};
+
+export const addFormField = async ({ label, fieldType = 'text', options = [], required = false, sortOrder = 0, campusId = null }) => {
+  const clean = (label || '').trim();
+  if (!clean) return { success: false, message: 'Enter a question label' };
+  const { data: { user } } = await supabase.auth.getUser();
+  const { error } = await supabase.from('custom_form_fields').insert({
+    label: clean,
+    field_type: fieldType,
+    options: fieldType === 'dropdown' ? options.filter(Boolean) : [],
+    required,
+    sort_order: sortOrder,
+    campus_id: campusId,
+    created_by: user?.id ?? null,
+  });
+  if (error) return { success: false, message: error.message };
+  return { success: true };
+};
+
+export const updateFormField = async (id, updates) => {
+  const payload = {};
+  if (updates.label !== undefined) payload.label = updates.label;
+  if (updates.required !== undefined) payload.required = updates.required;
+  if (updates.active !== undefined) payload.active = updates.active;
+  if (updates.sortOrder !== undefined) payload.sort_order = updates.sortOrder;
+  if (updates.options !== undefined) payload.options = updates.options;
+  const { error } = await supabase.from('custom_form_fields').update(payload).eq('id', id);
+  if (error) return { success: false, message: error.message };
+  return { success: true };
+};
+
+export const deleteFormField = async (id) => {
+  const { error } = await supabase.from('custom_form_fields').delete().eq('id', id);
+  if (error) return { success: false, message: error.message };
+  return { success: true };
 };
 
 // ---- campuses (each has its own signing location) --------------------------
